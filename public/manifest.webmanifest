@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Operation Iron Ridge",
+  "short_name": "Iron Ridge",
+  "description": "Realistic 3D third-person tactical military infiltration shooter set in an open-world military compound.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "theme_color": "#090b0a",
+  "background_color": "#090b0a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

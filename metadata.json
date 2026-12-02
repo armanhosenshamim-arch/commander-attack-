@@ -1,0 +1,6 @@
+{
+  "name": "Operation Iron Ridge",
+  "description": "Realistic 3D third-person tactical military infiltration shooter set in an open-world military compound.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
