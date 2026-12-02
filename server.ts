@@ -31,7 +31,7 @@ import type {
 import { MULTIPLAYER_SPAWN_POINTS } from './src/game/multiplayerTypes.ts';
 import { ScoreManager } from './src/game/scoreSystem.ts';
 
-const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const MEETING_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MEETING_LOBBY_TTL_MS = 1000 * 60 * 30;
 const MEETING_FINISHED_TTL_MS = 1000 * 60 * 5;
@@ -2123,8 +2123,12 @@ async function startServer() {
   }, 20000);
 
   const distDir = path.resolve(process.cwd(), 'dist');
-  const useViteDev =
-    process.env.NODE_ENV !== 'production' || !fs.existsSync(path.join(distDir, 'index.html'));
+  const hasDist = fs.existsSync(path.join(distDir, 'index.html'));
+  const isDevLifecycle =
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.execArgv.some((arg) => arg.includes('tsx')) ||
+    process.argv.some((arg) => arg.includes('tsx'));
+  const useViteDev = (isDevLifecycle && process.env.NODE_ENV !== 'production') || !hasDist;
 
   if (useViteDev) {
     const { createServer: createViteServer } = await import('vite');

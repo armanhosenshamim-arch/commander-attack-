@@ -278,7 +278,11 @@ export class KillManager {
   private killedEnemyIds = new Set<string>();
   private streakByPlayer = new Map<string, { count: number; lastTime: number }>();
 
-  constructor(private config: ScoreConfiguration = SCORE_CONFIG) {}
+  private config: ScoreConfiguration;
+
+  constructor(config: ScoreConfiguration = SCORE_CONFIG) {
+    this.config = config;
+  }
 
   public reset() {
     this.killedEnemyIds.clear();
@@ -388,7 +392,11 @@ export class KillManager {
 export class AssistManager {
   private damageByEnemy = new Map<string, Map<string, number>>();
 
-  constructor(private config: ScoreConfiguration = SCORE_CONFIG) {}
+  private config: ScoreConfiguration;
+
+  constructor(config: ScoreConfiguration = SCORE_CONFIG) {
+    this.config = config;
+  }
 
   public reset() {
     this.damageByEnemy.clear();
@@ -436,7 +444,11 @@ export class AssistManager {
 }
 
 export class RewardManager {
-  constructor(private config: ScoreConfiguration = SCORE_CONFIG) {}
+  private config: ScoreConfiguration;
+
+  constructor(config: ScoreConfiguration = SCORE_CONFIG) {
+    this.config = config;
+  }
 
   public calculatePlayerRewards(
     player: PlayerScoreData,
@@ -478,7 +490,11 @@ export class RewardManager {
 }
 
 export class MVPManager {
-  constructor(private config: ScoreConfiguration = SCORE_CONFIG) {}
+  private config: ScoreConfiguration;
+
+  constructor(config: ScoreConfiguration = SCORE_CONFIG) {
+    this.config = config;
+  }
 
   public computeMvpScore(player: PlayerScoreData): number {
     const w = this.config.mvpWeights;
@@ -569,7 +585,10 @@ export class ScoreManager {
   private completedObjectivesByMatch = new Set<string>();
   public teamScore = 0;
 
-  constructor(private config: ScoreConfiguration = SCORE_CONFIG) {
+  private config: ScoreConfiguration;
+
+  constructor(config: ScoreConfiguration = SCORE_CONFIG) {
+    this.config = config;
     this.killManager = new KillManager(config);
     this.assistManager = new AssistManager(config);
     this.rewardManager = new RewardManager(config);
