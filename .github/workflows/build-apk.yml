@@ -63,12 +63,79 @@ jobs:
           if app is not None:
               app.set(f"{ns}hardwareAccelerated", "true")
               app.set(f"{ns}usesCleartextTraffic", "true")
+              app.set(f"{ns}icon", "@mipmap/ic_launcher")
+              app.set(f"{ns}roundIcon", "@mipmap/ic_launcher_round")
               for act in app.findall("activity"):
                   name = act.get(f"{ns}name", "")
                   if name.endswith("MainActivity"):
                       act.set(f"{ns}screenOrientation", "sensorLandscape")
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
           PY
+
+      - name: Configure official Android launcher icons
+        run: |
+          LOGO_SRC="public/assets/aistudio/file_0000000097c08211b92fd76cf0274377_74ee6cf5.png"
+          test -s "$LOGO_SRC"
+
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq imagemagick
+          fi
+
+          RES_DIR="android/app/src/main/res"
+          rm -f \
+            "$RES_DIR/drawable/ic_launcher_background.xml" \
+            "$RES_DIR/drawable/ic_launcher_foreground.xml" \
+            "$RES_DIR/drawable-v24/ic_launcher_foreground.xml" \
+            "$RES_DIR"/mipmap-*/ic_launcher_background.png
+
+          mkdir -p "$RES_DIR/values" "$RES_DIR/mipmap-anydpi-v26"
+
+          cat <<'EOF' > "$RES_DIR/values/ic_launcher_background.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#000000</color>
+          </resources>
+          EOF
+
+          cat <<'EOF' > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+          cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
+
+          gen_density() {
+            DENSITY="$1"
+            LEGACY_SZ="$2"
+            ROUND_INNER="$3"
+            ADAPTIVE_SZ="$4"
+            FG_INNER="$5"
+            HALF=$((LEGACY_SZ / 2))
+            OUT_DIR="$RES_DIR/mipmap-$DENSITY"
+            mkdir -p "$OUT_DIR"
+
+            convert "$LOGO_SRC" -filter Lanczos -resize "${LEGACY_SZ}x${LEGACY_SZ}" "$OUT_DIR/ic_launcher.png"
+
+            convert "$LOGO_SRC" -filter Lanczos -resize "${ROUND_INNER}x${ROUND_INNER}" \
+              -background "#000000" -gravity center -extent "${LEGACY_SZ}x${LEGACY_SZ}" \
+              \( -size "${LEGACY_SZ}x${LEGACY_SZ}" xc:none -fill white -draw "circle ${HALF},${HALF} ${HALF},1" \) \
+              -alpha off -compose CopyOpacity -composite \
+              "$OUT_DIR/ic_launcher_round.png"
+
+            convert "$LOGO_SRC" -filter Lanczos -resize "${FG_INNER}x${FG_INNER}" \
+              -background none -gravity center -extent "${ADAPTIVE_SZ}x${ADAPTIVE_SZ}" \
+              "$OUT_DIR/ic_launcher_foreground.png"
+          }
+
+          gen_density mdpi    48  40  108  68
+          gen_density hdpi    72  60  162 102
+          gen_density xhdpi   96  80  216 136
+          gen_density xxhdpi  144 120 324 204
+          gen_density xxxhdpi 192 160 432 272
 
       - name: Build release APK
         run: |
