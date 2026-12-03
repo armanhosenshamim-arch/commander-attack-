@@ -1,0 +1,9 @@
+{
+	"appId": "com.ironridge.commanderattack",
+	"appName": "Operation Iron Ridge",
+	"webDir": "dist",
+	"android": {
+		"backgroundColor": "#090b0a",
+		"allowMixedContent": true
+	}
+}

@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Installable Release APK
+    name: Build Installable Debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -24,11 +24,20 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies and build web bundle
+      - name: Install dependencies and build existing game
         run: |
           npm install
           npm run build
           test -f dist/index.html
+
+      - name: Sync game bundle into Android Gradle project
+        run: |
+          npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
+          test -f android/settings.gradle
+          test -f android/build.gradle
+          test -f android/app/build.gradle
+          test -f android/app/src/main/AndroidManifest.xml
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -36,192 +45,64 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Prepare Capacitor Android shell
-        run: |
-          npm install --no-save --no-package-lock @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
-          cat <<'EOF' > capacitor.config.json
-          {
-            "appId": "com.ironridge.commanderattack",
-            "appName": "Operation Iron Ridge",
-            "webDir": "dist",
-            "android": {
-              "backgroundColor": "#090b0a",
-              "allowMixedContent": true
-            }
-          }
-          EOF
-          npx cap add android
-          npx cap sync android
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
-          tree = ET.parse(manifest_path)
-          root = tree.getroot()
-          ns = "{http://schemas.android.com/apk/res/android}"
-          app = root.find("application")
-          if app is not None:
-              app.set(f"{ns}hardwareAccelerated", "true")
-              app.set(f"{ns}usesCleartextTraffic", "true")
-              app.set(f"{ns}icon", "@mipmap/ic_launcher")
-              app.set(f"{ns}roundIcon", "@mipmap/ic_launcher_round")
-              for act in app.findall("activity"):
-                  name = act.get(f"{ns}name", "")
-                  if name.endswith("MainActivity"):
-                      act.set(f"{ns}screenOrientation", "sensorLandscape")
-          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          PY
-
-      - name: Configure official Android launcher icons
-        run: |
-          LOGO_SRC="public/assets/aistudio/file_0000000097c08211b92fd76cf0274377_74ee6cf5.png"
-          test -s "$LOGO_SRC"
-
-          if ! command -v convert >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq imagemagick
-          fi
-
-          RES_DIR="android/app/src/main/res"
-          rm -f \
-            "$RES_DIR/drawable/ic_launcher_background.xml" \
-            "$RES_DIR/drawable/ic_launcher_foreground.xml" \
-            "$RES_DIR/drawable-v24/ic_launcher_foreground.xml" \
-            "$RES_DIR"/mipmap-*/ic_launcher_background.png
-
-          mkdir -p "$RES_DIR/values" "$RES_DIR/mipmap-anydpi-v26"
-
-          cat <<'EOF' > "$RES_DIR/values/ic_launcher_background.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="ic_launcher_background">#000000</color>
-          </resources>
-          EOF
-
-          cat <<'EOF' > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@color/ic_launcher_background" />
-              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
-          </adaptive-icon>
-          EOF
-
-          cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
-
-          gen_density() {
-            DENSITY="$1"
-            LEGACY_SZ="$2"
-            ROUND_INNER="$3"
-            ADAPTIVE_SZ="$4"
-            FG_INNER="$5"
-            HALF=$((LEGACY_SZ / 2))
-            OUT_DIR="$RES_DIR/mipmap-$DENSITY"
-            mkdir -p "$OUT_DIR"
-
-            convert "$LOGO_SRC" -filter Lanczos -resize "${LEGACY_SZ}x${LEGACY_SZ}" "$OUT_DIR/ic_launcher.png"
-
-            convert "$LOGO_SRC" -filter Lanczos -resize "${ROUND_INNER}x${ROUND_INNER}" \
-              -background "#000000" -gravity center -extent "${LEGACY_SZ}x${LEGACY_SZ}" \
-              \( -size "${LEGACY_SZ}x${LEGACY_SZ}" xc:none -fill white -draw "circle ${HALF},${HALF} ${HALF},1" \) \
-              -alpha off -compose CopyOpacity -composite \
-              "$OUT_DIR/ic_launcher_round.png"
-
-            convert "$LOGO_SRC" -filter Lanczos -resize "${FG_INNER}x${FG_INNER}" \
-              -background none -gravity center -extent "${ADAPTIVE_SZ}x${ADAPTIVE_SZ}" \
-              "$OUT_DIR/ic_launcher_foreground.png"
-          }
-
-          gen_density mdpi    48  40  108  68
-          gen_density hdpi    72  60  162 102
-          gen_density xhdpi   96  80  216 136
-          gen_density xxhdpi  144 120 324 204
-          gen_density xxxhdpi 192 160 432 272
-
-      - name: Build release APK
+      - name: Build Android debug APK with Gradle
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Sign and verify release APK
+      - name: Verify generated APK
         run: |
-          UNSIGNED_APK="$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' | head -n 1)"
-          if [ -z "$UNSIGNED_APK" ] || [ ! -s "$UNSIGNED_APK" ]; then
-            echo "No release APK found under android/app/build/outputs/apk/release"
+          APK_PATH="$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            echo "Debug APK not found under android/app/build/outputs/apk/debug"
             exit 1
           fi
+
+          ls -lh "$APK_PATH"
+          cp "$APK_PATH" "${{ runner.temp }}/app-debug.apk"
+          test -s "${{ runner.temp }}/app-debug.apk"
 
           ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          ZIPALIGN_BIN="$(find "$ANDROID_SDK/build-tools" -maxdepth 2 -type f -name 'zipalign' | sort -V | tail -n 1)"
-          APKSIGNER_BIN="$(find "$ANDROID_SDK/build-tools" -maxdepth 2 -type f -name 'apksigner' | sort -V | tail -n 1)"
-
-          if [ -z "$ZIPALIGN_BIN" ] || [ -z "$APKSIGNER_BIN" ]; then
-            echo "Android build-tools (zipalign/apksigner) not found under $ANDROID_SDK/build-tools"
-            exit 1
+          APKSIGNER_BIN="$(find "$ANDROID_SDK/build-tools" -maxdepth 2 -type f -name 'apksigner' 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify "${{ runner.temp }}/app-debug.apk"
           fi
 
-          KEYSTORE_PATH="${{ runner.temp }}/release-temp.jks"
-          ALIGNED_APK="${{ runner.temp }}/app-release-aligned.apk"
-          SIGNED_APK="${{ runner.temp }}/app-release.apk"
-
-          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK" "$SIGNED_APK"
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE_PATH" \
-            -alias releasekey \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass android \
-            -keypass android \
-            -dname "CN=Operation Iron Ridge,O=Android,C=US"
-
-          "$ZIPALIGN_BIN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-          "$APKSIGNER_BIN" sign \
-            --ks "$KEYSTORE_PATH" \
-            --ks-key-alias releasekey \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --out "$SIGNED_APK" \
-            "$ALIGNED_APK"
-
-          "$APKSIGNER_BIN" verify "$SIGNED_APK"
-          test -s "$SIGNED_APK"
-          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
-
-      - name: Upload release APK artifact
+      - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-release-apk
-          path: ${{ runner.temp }}/app-release.apk
+          name: app-debug-apk
+          path: ${{ runner.temp }}/app-debug.apk
           if-no-files-found: error
 
-      - name: Publish release APK to GitHub Releases
+      - name: Create GitHub Release and upload app-debug.apk
         id: publish_release
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$TAG" "${{ runner.temp }}/app-release.apk" \
+          TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" "${{ runner.temp }}/app-debug.apk" \
             --title "Operation Iron Ridge APK Build #${GITHUB_RUN_NUMBER}" \
             --target "${GITHUB_SHA}" \
             --latest \
-            --notes "Automated release APK build #${GITHUB_RUN_NUMBER} (attempt ${GITHUB_RUN_ATTEMPT}) from commit ${GITHUB_SHA}."
+            --notes "Automated Android debug APK build #${GITHUB_RUN_NUMBER} (attempt ${GITHUB_RUN_ATTEMPT}) from commit ${GITHUB_SHA}."
+          gh release view "$TAG" --json url,assets --jq '{url, assets: [.assets[].name]}'
 
-      - name: Report APK download status
+      - name: Write build summary
         if: always()
         run: |
-          if [ -s "${{ runner.temp }}/app-release.apk" ]; then
+          if [ -s "${{ runner.temp }}/app-debug.apk" ]; then
             {
-              echo "### Android Release APK Ready"
-              echo "- Workflow Artifact: \`app-release-apk\` (contains \`app-release.apk\`)"
+              echo "### Android Debug APK Ready"
+              echo "- Workflow Artifact: \`app-debug-apk\` (\`app-debug.apk\`)"
               if [ "${{ steps.publish_release.outcome }}" = "success" ]; then
-                echo "- Direct APK Download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-release.apk"
+                echo "- Direct APK Download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
               else
-                echo "- GitHub Release upload skipped or failed; download \`app-release-apk\` directly from this Actions run."
+                echo "- GitHub Release step failed; check workflow logs."
               fi
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "APK build did not produce app-release.apk" >> "$GITHUB_STEP_SUMMARY"
+            echo "APK build did not produce app-debug.apk" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
