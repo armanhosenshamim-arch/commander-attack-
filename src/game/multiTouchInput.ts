@@ -238,6 +238,13 @@ export class MultiTouchRegistry {
     return slot;
   }
 
+  public clearCaptureTarget(pointerId: number): void {
+    const slot = this.active.get(pointerId);
+    if (slot) {
+      slot.captureTarget = null;
+    }
+  }
+
   public release(pointerId: number, isCancel = false): ActiveTouchSlot | null {
     const slot = this.active.get(pointerId);
     if (!slot) return null;
@@ -248,6 +255,71 @@ export class MultiTouchRegistry {
     slot.captureTarget = null;
     this.pool.push(slot);
     return slot;
+  }
+
+  /**
+   * Reconciles active touch slots against live OS TouchEvent coordinates when OS
+   * drops a pointerup for one finger while other fingers remain pressed.
+   */
+  public evictMissingTouches(
+    liveTouches: ReadonlyArray<{ clientX: number; clientY: number }>,
+    onEvict?: (slot: ActiveTouchSlot) => void
+  ): number {
+    if (liveTouches.length === 0) {
+      return this.releaseAllTouchSlots(true, onEvict);
+    }
+
+    this.staleScratch.length = 0;
+    for (const slot of this.active.values()) {
+      if (slot.pointerType !== 'mouse') {
+        this.staleScratch.push(slot);
+      }
+    }
+
+    const activeCount = this.staleScratch.length;
+    if (activeCount <= liveTouches.length) {
+      this.staleScratch.length = 0;
+      return 0;
+    }
+
+    // Greedily match each live OS touch to the closest currently active touch slot
+    const matchedSlot = new Array<boolean>(activeCount).fill(false);
+    for (let t = 0; t < liveTouches.length; t++) {
+      const tx = liveTouches[t].clientX;
+      const ty = liveTouches[t].clientY;
+      let bestIdx = -1;
+      let bestDistSq = Infinity;
+      for (let i = 0; i < activeCount; i++) {
+        if (matchedSlot[i]) continue;
+        const s = this.staleScratch[i];
+        const dx = s.x - tx;
+        const dy = s.y - ty;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        matchedSlot[bestIdx] = true;
+      }
+    }
+
+    let evicted = 0;
+    for (let i = 0; i < activeCount; i++) {
+      if (matchedSlot[i]) continue;
+      const slot = this.staleScratch[i];
+      this.active.delete(slot.pointerId);
+      slot.state = 'CANCELLED';
+      this.controlStates.set(slot.controlId, 'CANCELLED');
+      releaseCaptureSafely(slot.captureTarget, slot.pointerId);
+      slot.captureTarget = null;
+      onEvict?.(slot);
+      this.pool.push(slot);
+      evicted++;
+    }
+    this.staleScratch.length = 0;
+    return evicted;
   }
 
   public releaseByControl(

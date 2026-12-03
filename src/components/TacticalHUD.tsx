@@ -184,6 +184,7 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
   if (!registryRef.current) {
     registryRef.current = new MultiTouchRegistry(12);
   }
+  const stickElRef = useRef<HTMLDivElement | null>(null);
   const stickKnobElRef = useRef<HTMLDivElement | null>(null);
   const stickKnobTransformRef = useRef('translate3d(0px, 0px, 0)');
   const stickMovePayloadRef = useRef<Partial<MobileInputState>>({
@@ -193,6 +194,7 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
   });
   const recentTapPointersRef = useRef<Map<number, number>>(new Map());
   const osTouchReconcileRafRef = useRef<number>(0);
+  const liveOsTouchesRef = useRef<Array<{ clientX: number; clientY: number }>>([]);
 
   // Always-fresh refs so global window pointer listeners never rebind or read stale closures
   const latestRef = useRef({
@@ -234,17 +236,37 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
     clientX: number,
     clientY: number
   ) => {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+    let resolvedOx = originX;
+    let resolvedOy = originY;
+    const stickEl = stickElRef.current;
+    if (stickEl) {
+      const rect = stickEl.getBoundingClientRect();
+      if (
+        Number.isFinite(rect.left) &&
+        Number.isFinite(rect.top) &&
+        rect.width > 12 &&
+        rect.height > 12
+      ) {
+        resolvedOx = rect.left + rect.width / 2;
+        resolvedOy = rect.top + rect.height / 2;
+      }
+    }
+    if (!Number.isFinite(resolvedOx) || !Number.isFinite(resolvedOy)) return;
+
     const { settings: curSettings, isForcedRotated: rot, onMobileMove: sendMove } =
       latestRef.current;
-    const scale = curSettings.hudLayout.joystick.scale;
-    const maxR = 54 * scale;
-    const rawDx = clientX - originX;
-    const rawDy = clientY - originY;
+    const rawScale = curSettings.hudLayout.joystick.scale;
+    const scale = Number.isFinite(rawScale) && rawScale > 0.15 ? rawScale : 1.0;
+    const maxR = Math.max(12, 54 * scale);
+    const rawDx = clientX - resolvedOx;
+    const rawDy = clientY - resolvedOy;
     let dx = rot ? rawDy : rawDx;
     let dy = rot ? -rawDx : rawDy;
 
     const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
+    if (!Number.isFinite(dist)) return;
+    if (dist > maxR && dist > 0.0001) {
       dx = (dx / dist) * maxR;
       dy = (dy / dist) * maxR;
     }
@@ -256,8 +278,9 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
       stickKnobElRef.current.style.transform = nextTransform;
     }
 
-    const nx = dx / maxR;
-    const ny = -dy / maxR;
+    const nx = Math.max(-1, Math.min(1, dx / maxR));
+    const ny = Math.max(-1, Math.min(1, -dy / maxR));
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
     const payload = stickMovePayloadRef.current;
     payload.moveX = nx;
     payload.moveY = ny;
@@ -345,15 +368,9 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
   };
 
   const handleLostCapture = (e: React.PointerEvent<HTMLElement>) => {
-    const pointerId = e.pointerId;
-    const cx = e.clientX;
-    const cy = e.clientY;
-    // Microtask lets normal pointerup (isCancel=false) run first if WebView emits lostpointercapture slightly early
-    queueMicrotask(() => {
-      if (registryRef.current?.hasPointer(pointerId)) {
-        finishPointerById(pointerId, true, cx, cy);
-      }
-    });
+    // Window listeners track active pointerIds globally; do not prematurely cancel held fingers
+    // when Android WebView / fullscreen / class-toggle drops implicit element pointer capture.
+    registryRef.current?.clearCaptureTarget(e.pointerId);
   };
 
   // Single global pointermove / pointerup / pointercancel / OS touch / blur router keyed strictly by pointerId
@@ -361,6 +378,7 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
     const reg = registryRef.current!;
 
     const onWindowPointerMove = (e: PointerEvent) => {
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
       const slot = reg.markMoved(e.pointerId, performance.now());
       if (!slot) return;
 
@@ -376,7 +394,9 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
         slot.y = e.clientY;
         const dx = rot ? rawDy : rawDx;
         const dy = rot ? -rawDx : rawDy;
-        sendLook(dx * 1.55, dy * 1.55);
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          sendLook(dx * 1.55, dy * 1.55);
+        }
       } else if (slot.controlId === 'fire') {
         if (!slot.moved) {
           if (Math.hypot(e.clientX - slot.startX, e.clientY - slot.startY) < 4.5) {
@@ -393,7 +413,9 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
         slot.y = e.clientY;
         const dx = rot ? rawDy : rawDx;
         const dy = rot ? -rawDx : rawDy;
-        sendLook(dx * 1.45, dy * 1.45);
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          sendLook(dx * 1.45, dy * 1.45);
+        }
       } else if (slot.controlId === 'aim' || slot.controlId === 'grenade') {
         const rawDx = e.clientX - slot.x;
         const rawDy = e.clientY - slot.y;
@@ -401,7 +423,9 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
         slot.y = e.clientY;
         const dx = rot ? rawDy : rawDx;
         const dy = rot ? -rawDx : rawDy;
-        sendLook(dx * 1.45, dy * 1.45);
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          sendLook(dx * 1.45, dy * 1.45);
+        }
       }
     };
 
@@ -415,6 +439,7 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
 
     const onWindowEmergencyReset = () => {
       recentTapPointersRef.current.clear();
+      liveOsTouchesRef.current.length = 0;
       if (osTouchReconcileRafRef.current) {
         cancelAnimationFrame(osTouchReconcileRafRef.current);
         osTouchReconcileRafRef.current = 0;
@@ -424,15 +449,37 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
       }, true);
     };
 
-    // OS-level zero-touch safety net: if Android drops a pointerup event when all fingers leave the screen,
-    // recover any lingering touch slot on the very next animation frame without interfering with normal pointerup.
+    const syncLiveOsTouches = (e: TouchEvent) => {
+      const list = liveOsTouchesRef.current;
+      list.length = e.touches.length;
+      for (let i = 0; i < e.touches.length; i++) {
+        const t = e.touches[i];
+        if (!list[i]) {
+          list[i] = { clientX: t.clientX, clientY: t.clientY };
+        } else {
+          list[i].clientX = t.clientX;
+          list[i].clientY = t.clientY;
+        }
+      }
+    };
+
+    // OS-level multi-touch safety net: if Android drops a pointerup event (either all fingers lifted
+    // OR one finger dropped while another stays down), recover orphaned slots on the next rAF cleanly.
     const scheduleOsTouchReconcile = (e: TouchEvent) => {
-      if (e.touches.length !== 0 || reg.getActiveTouchCount() === 0) return;
+      syncLiveOsTouches(e);
+      if (reg.getActiveTouchCount() <= e.touches.length) return;
       if (osTouchReconcileRafRef.current) return;
       osTouchReconcileRafRef.current = requestAnimationFrame(() => {
         osTouchReconcileRafRef.current = 0;
-        if (reg.getActiveTouchCount() > 0) {
-          reg.releaseAllTouchSlots(true, (slot) => {
+        const live = liveOsTouchesRef.current;
+        if (live.length === 0) {
+          if (reg.getActiveTouchCount() > 0) {
+            reg.releaseAllTouchSlots(true, (slot) => {
+              applySlotRelease(slot, true, slot.x, slot.y);
+            });
+          }
+        } else if (reg.getActiveTouchCount() > live.length) {
+          reg.evictMissingTouches(live, (slot) => {
             applySlotRelease(slot, true, slot.x, slot.y);
           });
         }
@@ -446,6 +493,7 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
     window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
     window.addEventListener('pointerup', onWindowPointerUp);
     window.addEventListener('pointercancel', onWindowPointerCancel);
+    window.addEventListener('touchstart', syncLiveOsTouches, { passive: true });
     window.addEventListener('touchend', scheduleOsTouchReconcile, { passive: true });
     window.addEventListener('touchcancel', scheduleOsTouchReconcile, { passive: true });
     window.addEventListener('blur', onWindowEmergencyReset);
@@ -461,6 +509,7 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerCancel);
+      window.removeEventListener('touchstart', syncLiveOsTouches);
       window.removeEventListener('touchend', scheduleOsTouchReconcile);
       window.removeEventListener('touchcancel', scheduleOsTouchReconcile);
       window.removeEventListener('blur', onWindowEmergencyReset);
@@ -1903,8 +1952,9 @@ export const TacticalHUD: React.FC<TacticalHUDProps> = ({
 
           {/* Virtual Movement Joystick */}
           <div
+            ref={stickElRef}
             style={getControlStyle('joystick')}
-            className={`pointer-events-auto absolute z-10 w-36 h-36 rounded-full border-2 flex items-center justify-center touch-none transition-colors ${
+            className={`pointer-events-auto absolute z-10 w-36 h-36 rounded-full border-2 flex items-center justify-center touch-none ${
               stickActive
                 ? 'border-amber-300/65 bg-zinc-950/42'
                 : 'border-white/22 bg-zinc-950/32'

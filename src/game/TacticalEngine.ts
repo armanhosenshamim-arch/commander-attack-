@@ -713,6 +713,7 @@ export class TacticalEngine {
 
   // Stabilized Camera & Aiming State
   private camFollowPos = new THREE.Vector3();
+  private lastValidPlayerPos = new THREE.Vector3(0, 0, 74);
   private safeShoulderSmooth = 0.60;
   private camDistCurrent = 2.75;
   private adsBlend = 0;
@@ -721,6 +722,7 @@ export class TacticalEngine {
   private aimYawOffset = 0;
   private aimTargetPitch = 0;
   private thermalBattery = 100;
+  private subsystemErrorLogAt = new Map<string, number>();
 
   constructor(container: HTMLElement, onHudUpdate: (snap: HudSnapshot) => void) {
     this.container = container;
@@ -4453,10 +4455,31 @@ export class TacticalEngine {
       this.mobileInput.firing = false;
       return;
     }
-    if (input.moveX !== undefined) this.mobileInput.moveX = input.moveX;
-    if (input.moveY !== undefined) this.mobileInput.moveY = input.moveY;
-    if (input.sprint !== undefined) this.mobileInput.sprint = input.sprint;
-    if (input.firing !== undefined) this.mobileInput.firing = input.firing;
+    let hasGestureActivity = false;
+    if (input.moveX !== undefined) {
+      const mx = Number.isFinite(input.moveX) ? THREE.MathUtils.clamp(input.moveX, -1.5, 1.5) : 0;
+      this.mobileInput.moveX = mx;
+      if (Math.abs(mx) > 0.01) hasGestureActivity = true;
+    }
+    if (input.moveY !== undefined) {
+      const my = Number.isFinite(input.moveY) ? THREE.MathUtils.clamp(input.moveY, -1.5, 1.5) : 0;
+      this.mobileInput.moveY = my;
+      if (Math.abs(my) > 0.01) hasGestureActivity = true;
+    }
+    if (input.sprint !== undefined) {
+      this.mobileInput.sprint = Boolean(input.sprint);
+    }
+    if (input.firing !== undefined) {
+      this.mobileInput.firing = Boolean(input.firing);
+      if (this.mobileInput.firing) hasGestureActivity = true;
+    }
+    if (hasGestureActivity) {
+      try {
+        this.audio.unlock();
+      } catch {
+        // Ignore audio unlock failures during mobile movement
+      }
+    }
   }
 
   public applySettings(next: GameSettings) {
@@ -4517,10 +4540,16 @@ export class TacticalEngine {
       this.isRestarting ||
       this.mpLocalDead ||
       this.resultTransitionOutcome !== null ||
-      this.inventoryPaused
+      this.inventoryPaused ||
+      !Number.isFinite(dx) ||
+      !Number.isFinite(dy)
     ) {
       return;
     }
+    const clampedDx = THREE.MathUtils.clamp(dx, -1200, 1200);
+    const clampedDy = THREE.MathUtils.clamp(dy, -1200, 1200);
+    if (!Number.isFinite(this.targetCameraYaw)) this.targetCameraYaw = 0;
+    if (!Number.isFinite(this.targetCameraPitch)) this.targetCameraPitch = 0;
     const cam = this.settings.camera;
     const scope = this.getEffectiveStats(this.activeWeapon).scopeType;
     const isScoped = this.aiming && (scope === '2x' || scope === '4x' || scope === 'sniper');
@@ -4530,9 +4559,9 @@ export class TacticalEngine {
       : this.aiming
         ? 0.0023 * adsScale
         : 0.0036 * cam.cameraSens;
-    this.targetCameraYaw -= dx * modeSens * cam.horizontalSens;
+    this.targetCameraYaw -= clampedDx * modeSens * cam.horizontalSens;
     this.targetCameraPitch = THREE.MathUtils.clamp(
-      this.targetCameraPitch - dy * modeSens * cam.verticalSens,
+      this.targetCameraPitch - clampedDy * modeSens * cam.verticalSens,
       -0.75,
       0.72
     );
@@ -4545,10 +4574,16 @@ export class TacticalEngine {
       this.mpLocalDead ||
       this.resultTransitionOutcome !== null ||
       this.inventoryPaused ||
-      !this.settings.gameplay.gyroscope
+      !this.settings.gameplay.gyroscope ||
+      !Number.isFinite(dYawDeg) ||
+      !Number.isFinite(dPitchDeg)
     ) {
       return;
     }
+    const clampedYaw = THREE.MathUtils.clamp(dYawDeg, -180, 180);
+    const clampedPitch = THREE.MathUtils.clamp(dPitchDeg, -180, 180);
+    if (!Number.isFinite(this.targetCameraYaw)) this.targetCameraYaw = 0;
+    if (!Number.isFinite(this.targetCameraPitch)) this.targetCameraPitch = 0;
     const cam = this.settings.camera;
     const scope = this.getEffectiveStats(this.activeWeapon).scopeType;
     const isScoped = scope === '2x' || scope === '4x' || scope === 'sniper';
@@ -4558,9 +4593,9 @@ export class TacticalEngine {
         ? 0.0065 * cam.scopeSens
         : 0.0095 * adsScale
       : 0.007 * cam.cameraSens;
-    this.targetCameraYaw += dYawDeg * scale * cam.horizontalSens;
+    this.targetCameraYaw += clampedYaw * scale * cam.horizontalSens;
     this.targetCameraPitch = THREE.MathUtils.clamp(
-      this.targetCameraPitch + dPitchDeg * scale * cam.verticalSens,
+      this.targetCameraPitch + clampedPitch * scale * cam.verticalSens,
       -0.75,
       0.72
     );
@@ -4590,6 +4625,7 @@ export class TacticalEngine {
   private bindEvents() {
     const onKeyDown = (e: KeyboardEvent) => {
       this.keys[e.code] = true;
+      this.audio.unlock();
       if (this.phase !== 'playing' || this.inventoryPaused) return;
       if ((e.code === 'KeyC' || e.code === 'ControlLeft') && !e.repeat) {
         this.toggleCrouch();
@@ -4744,12 +4780,12 @@ export class TacticalEngine {
     const onContextLost = (e: Event) => {
       e.preventDefault();
       this.clearAllInputState(true);
-      cancelAnimationFrame(this.frameId);
-      clearTimeout(this.frameId);
     };
 
     const onContextRestored = () => {
       if (this.disposed) return;
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
       this.lastTime = performance.now();
       this.tick();
     };
@@ -6302,10 +6338,97 @@ export class TacticalEngine {
     outLook.set(anchorX + fx * 22, anchorY + fy * 22, anchorZ + fz * 22);
   }
 
+  private logSubsystemError(name: string, err: unknown) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const last = this.subsystemErrorLogAt.get(name) ?? -Infinity;
+    if (now - last >= 2500) {
+      this.subsystemErrorLogAt.set(name, now);
+      console.error(`TacticalEngine [${name}] recovered from error:`, err);
+    }
+  }
+
+  private runSubsystem(name: string, fn: () => void) {
+    try {
+      fn();
+    } catch (err) {
+      this.logSubsystemError(name, err);
+    }
+  }
+
+  private ensureFinitePlayerState() {
+    if (
+      Number.isFinite(this.playerPos.x) &&
+      Number.isFinite(this.playerPos.y) &&
+      Number.isFinite(this.playerPos.z)
+    ) {
+      this.lastValidPlayerPos.copy(this.playerPos);
+    } else {
+      this.playerPos.copy(this.lastValidPlayerPos);
+      this.verticalVel = 0;
+      this.currentMoveSpeed = 0;
+      this.smoothInputX = 0;
+      this.smoothInputY = 0;
+    }
+
+    if (!Number.isFinite(this.playerYaw)) this.playerYaw = 0;
+    if (!Number.isFinite(this.prevPlayerYaw)) this.prevPlayerYaw = this.playerYaw;
+    if (!Number.isFinite(this.targetCameraYaw)) {
+      this.targetCameraYaw = Number.isFinite(this.cameraYaw) ? this.cameraYaw : Math.PI;
+    }
+    if (!Number.isFinite(this.targetCameraPitch)) {
+      this.targetCameraPitch = Number.isFinite(this.cameraPitch) ? this.cameraPitch : -0.1;
+    }
+    if (!Number.isFinite(this.cameraYaw)) this.cameraYaw = this.targetCameraYaw;
+    if (!Number.isFinite(this.cameraPitch)) this.cameraPitch = this.targetCameraPitch;
+    if (!Number.isFinite(this.smoothInputX)) this.smoothInputX = 0;
+    if (!Number.isFinite(this.smoothInputY)) this.smoothInputY = 0;
+    if (!Number.isFinite(this.currentMoveSpeed)) this.currentMoveSpeed = 0;
+    if (!Number.isFinite(this.verticalVel)) this.verticalVel = 0;
+    if (!Number.isFinite(this.stepTimer)) this.stepTimer = 0;
+    if (!Number.isFinite(this.adsBlend)) this.adsBlend = 0;
+    if (!Number.isFinite(this.crouchBlend)) this.crouchBlend = 0;
+    if (!Number.isFinite(this.proneBlend)) this.proneBlend = 0;
+    if (!Number.isFinite(this.holsterBlend)) this.holsterBlend = 0;
+    if (!Number.isFinite(this.currentFov) || this.currentFov < 20 || this.currentFov > 120) {
+      this.currentFov = 56;
+    }
+    if (!Number.isFinite(this.elapsed)) this.elapsed = 0;
+    if (!Number.isFinite(this.safeShoulderSmooth)) this.safeShoulderSmooth = 0.6;
+    if (!Number.isFinite(this.camDistCurrent)) this.camDistCurrent = 2.75;
+    if (!Number.isFinite(this.aimTargetPitch)) this.aimTargetPitch = 0;
+    if (!Number.isFinite(this.aimYawOffset)) this.aimYawOffset = 0;
+    if (!Number.isFinite(this.playerHeadYaw)) this.playerHeadYaw = 0;
+    if (!Number.isFinite(this.turnRate)) this.turnRate = 0;
+
+    if (
+      !Number.isFinite(this.camFollowPos.x) ||
+      !Number.isFinite(this.camFollowPos.y) ||
+      !Number.isFinite(this.camFollowPos.z)
+    ) {
+      this.camFollowPos.copy(this.playerPos);
+    }
+    if (
+      !Number.isFinite(this.smoothAimPoint.x) ||
+      !Number.isFinite(this.smoothAimPoint.y) ||
+      !Number.isFinite(this.smoothAimPoint.z)
+    ) {
+      this.hasSmoothAim = false;
+      this.smoothAimPoint.set(this.playerPos.x, this.playerPos.y + 1.4, this.playerPos.z - 25);
+    }
+    if (
+      !Number.isFinite(this.lastAimTarget.x) ||
+      !Number.isFinite(this.lastAimTarget.y) ||
+      !Number.isFinite(this.lastAimTarget.z)
+    ) {
+      this.lastAimTarget.copy(this.smoothAimPoint);
+    }
+  }
+
   private tick = () => {
     if (this.disposed) return;
 
-    const frameStartMs = performance.now();
+    const rawNow = performance.now();
+    const frameStartMs = Number.isFinite(rawNow) ? rawNow : Date.now();
     // Respect user 30 FPS / 60 FPS frame pacing setting cleanly on GPU devices
     if (!this.isSoftwareGl && this.settings.gameplay.targetFps === 30) {
       if (frameStartMs - this.lastRenderTime < 31.5) {
@@ -6315,7 +6438,8 @@ export class TacticalEngine {
       this.lastRenderTime = frameStartMs;
     }
 
-    const delta = Math.min(0.05, Math.max(0.001, (frameStartMs - this.lastTime) / 1000));
+    const rawDelta = (frameStartMs - this.lastTime) / 1000;
+    const delta = Number.isFinite(rawDelta) ? Math.min(0.05, Math.max(0.001, rawDelta)) : 0.016;
     this.lastTime = frameStartMs;
     this.frameCounter++;
     if (this.phase === 'playing' && !this.inventoryPaused && !this.resultTransitionOutcome) {
@@ -6328,71 +6452,84 @@ export class TacticalEngine {
 
     let updateMs = 0;
     let renderMs = 0;
-    try {
-      if (!this.isRestarting) {
-        if (!this.inventoryPaused) {
-          const u0 = performance.now();
+    if (!this.isRestarting) {
+      if (!this.inventoryPaused) {
+        const u0 = performance.now();
+        try {
           this.update(delta);
-          updateMs = performance.now() - u0;
+        } catch (err) {
+          this.logSubsystemError('update', err);
+          this.ensureFinitePlayerState();
         }
-        const r0 = performance.now();
-        this.renderer.render(this.scene, this.camera);
-        renderMs = performance.now() - r0;
+        updateMs = Math.max(0, performance.now() - u0);
       }
-    } catch (err) {
-      console.error('TacticalEngine frame error:', err);
+
+      const r0 = performance.now();
+      try {
+        const gl = this.renderer.getContext?.();
+        if (!gl || !gl.isContextLost()) {
+          this.renderer.render(this.scene, this.camera);
+        }
+      } catch (err) {
+        this.logSubsystemError('render', err);
+      }
+      renderMs = Math.max(0, performance.now() - r0);
     }
 
-    const frameMs = Math.max(0.1, performance.now() - frameStartMs);
-    const renderInfo = this.renderer.info.render;
-    let activeProjCount = 0;
-    for (let i = 0; i < this.tracers.length; i++) {
-      if (this.tracers[i].active) activeProjCount++;
-    }
-    let pooledActive = activeProjCount;
-    for (let i = 0; i < this.impacts.length; i++) {
-      if (this.impacts[i].active) pooledActive++;
-    }
-    for (let i = 0; i < this.impactMarks.length; i++) {
-      if (this.impactMarks[i].visible) pooledActive++;
-    }
-    for (let i = 0; i < this.casings.length; i++) {
-      if (this.casings[i].active) pooledActive++;
-    }
-    for (let i = 0; i < this.pickupBursts.length; i++) {
-      if (this.pickupBursts[i].active) pooledActive++;
-    }
-    for (let i = 0; i < this.alertPulses.length; i++) {
-      if (this.alertPulses[i].active) pooledActive++;
-    }
-    const pooledTotal =
-      this.tracers.length +
-      this.impacts.length +
-      this.impactMarks.length +
-      this.casings.length +
-      this.pickupBursts.length +
-      this.alertPulses.length;
+    try {
+      const frameMs = Math.max(0.1, performance.now() - frameStartMs);
+      const renderInfo = this.renderer.info.render;
+      let activeProjCount = 0;
+      for (let i = 0; i < this.tracers.length; i++) {
+        if (this.tracers[i].active) activeProjCount++;
+      }
+      let pooledActive = activeProjCount;
+      for (let i = 0; i < this.impacts.length; i++) {
+        if (this.impacts[i].active) pooledActive++;
+      }
+      for (let i = 0; i < this.impactMarks.length; i++) {
+        if (this.impactMarks[i].visible) pooledActive++;
+      }
+      for (let i = 0; i < this.casings.length; i++) {
+        if (this.casings[i].active) pooledActive++;
+      }
+      for (let i = 0; i < this.pickupBursts.length; i++) {
+        if (this.pickupBursts[i].active) pooledActive++;
+      }
+      for (let i = 0; i < this.alertPulses.length; i++) {
+        if (this.alertPulses[i].active) pooledActive++;
+      }
+      const pooledTotal =
+        this.tracers.length +
+        this.impacts.length +
+        this.impactMarks.length +
+        this.casings.length +
+        this.pickupBursts.length +
+        this.alertPulses.length;
 
-    const aiMs = this.inventoryPaused ? 0 : this.lastAiMs;
-    const fxMs = this.inventoryPaused ? 0 : this.lastFxAndPhysicsMs;
-    const physicsMs = Math.max(0, updateMs - aiMs - fxMs);
+      const aiMs = this.inventoryPaused ? 0 : this.lastAiMs;
+      const fxMs = this.inventoryPaused ? 0 : this.lastFxAndPhysicsMs;
+      const physicsMs = Math.max(0, updateMs - aiMs - fxMs);
 
-    this.perfMonitor.recordFrame({
-      frameMs,
-      aiMs,
-      physicsMs,
-      fxMs,
-      thermalMs: 0,
-      hudMs: 0,
-      renderMs,
-      activeEnemies: this.enemies.length,
-      activeProjectiles: activeProjCount,
-      pooledTotal,
-      pooledActive,
-      drawCalls: renderInfo.calls,
-      triangles: renderInfo.triangles,
-      isSoftwareGl: this.isSoftwareGl,
-    });
+      this.perfMonitor.recordFrame({
+        frameMs,
+        aiMs,
+        physicsMs,
+        fxMs,
+        thermalMs: 0,
+        hudMs: 0,
+        renderMs,
+        activeEnemies: this.enemies.length,
+        activeProjectiles: activeProjCount,
+        pooledTotal,
+        pooledActive,
+        drawCalls: renderInfo.calls,
+        triangles: renderInfo.triangles,
+        isSoftwareGl: this.isSoftwareGl,
+      });
+    } catch {
+      // Never allow telemetry errors to break frame scheduling
+    }
 
     if (this.disposed) return;
     if (this.isSoftwareGl) {
@@ -6404,7 +6541,12 @@ export class TacticalEngine {
 
   private afterDraw(cb: () => void) {
     if (this.disposed) return;
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    let gl: WebGL2RenderingContext | null = null;
+    try {
+      gl = this.renderer.getContext() as WebGL2RenderingContext;
+    } catch {
+      gl = null;
+    }
     if (!gl || gl.isContextLost()) {
       this.frameId = window.setTimeout(cb, 120);
       return;
@@ -6420,20 +6562,20 @@ export class TacticalEngine {
     let attempts = 0;
     const poll = () => {
       if (this.disposed) {
-        if (sync) try { gl.deleteSync(sync); } catch {}
+        if (sync) try { gl?.deleteSync(sync); } catch {}
         return;
       }
       attempts++;
       let state: number | null = null;
       try {
-        state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : null;
+        state = sync ? gl!.getSyncParameter(sync, gl!.SYNC_STATUS) : null;
       } catch {
         state = null;
       }
-      if (state === gl.UNSIGNALED && attempts < 180) {
+      if (state === gl!.UNSIGNALED && attempts < 60) {
         this.frameId = window.setTimeout(poll, 16);
       } else {
-        if (sync) try { gl.deleteSync(sync); } catch {}
+        if (sync) try { gl?.deleteSync(sync); } catch {}
         this.frameId = window.setTimeout(cb, 16);
       }
     };
@@ -6535,82 +6677,89 @@ export class TacticalEngine {
   }
 
   private update(delta: number) {
-    if (this.goBannerTimer > 0) {
-      this.goBannerTimer = Math.max(0, this.goBannerTimer - delta);
-    }
+    this.ensureFinitePlayerState();
 
-    if (this.resultTransitionOutcome !== null) {
-      this.resultTransitionTimer -= delta;
-      if (this.resultTransitionTimer <= 0) {
-        const finalOutcome = this.resultTransitionOutcome;
-        this.resultTransitionOutcome = null;
-        this.resultTransitionTimer = 0;
-        if (!this.matchResult) {
-          this.matchResult = this.buildLocalMatchResult(
-            finalOutcome,
-            finalOutcome === 'victory'
-              ? 'All hostile forces eliminated'
-              : this.failureReason || 'Operator neutralized in combat'
-          );
-        }
-        this.phase = finalOutcome;
-        if (!this.reportedMatchFinished && this.matchResult) {
-          this.reportedMatchFinished = true;
-          this.onMatchFinishedCallback?.({
-            result: this.matchResult,
-            localPlayerId: this.mpLocalPlayerId || 'player_1',
-            weaponKills: { ...this.weaponKillsThisMatch },
-            unlockedWeapons: Array.from(this.unlockedWeaponsSet),
-            weaponAttachments: {
-              pistol: [...this.weaponAttachments.pistol],
-              smg: [...this.weaponAttachments.smg],
-              carbine: [...this.weaponAttachments.carbine],
-              shotgun: [...this.weaponAttachments.shotgun],
-              dmr: [...this.weaponAttachments.dmr],
-            },
-            activeWeapon: this.activeWeapon,
-            defaultLoadout: [...this.weaponSlots],
-            preferredGrenade: this.activeGrenade,
-          });
-        }
-        this.hudThrottle = 0;
-        this.emitHud();
+    this.runSubsystem('mission_transition', () => {
+      if (this.goBannerTimer > 0) {
+        this.goBannerTimer = Math.max(0, this.goBannerTimer - delta);
       }
-    }
 
-    // Fade +SCORE popups and auto-expire kill feed entries cleanly (4.5s)
-    for (let i = this.scorePopups.length - 1; i >= 0; i--) {
-      this.scorePopups[i].alpha -= delta * 0.52;
-      if (this.scorePopups[i].alpha <= 0.02) {
-        this.scorePopups.splice(i, 1);
-      }
-    }
-    if (this.killFeed.length > 0) {
-      const nowMs = performance.now();
-      for (let i = this.killFeed.length - 1; i >= 0; i--) {
-        if (nowMs - this.killFeed[i].createdAt > 4500) {
-          this.killFeed.splice(i, 1);
+      if (this.resultTransitionOutcome !== null) {
+        this.resultTransitionTimer -= delta;
+        if (this.resultTransitionTimer <= 0) {
+          const finalOutcome = this.resultTransitionOutcome;
+          this.resultTransitionOutcome = null;
+          this.resultTransitionTimer = 0;
+          if (!this.matchResult) {
+            this.matchResult = this.buildLocalMatchResult(
+              finalOutcome,
+              finalOutcome === 'victory'
+                ? 'All hostile forces eliminated'
+                : this.failureReason || 'Operator neutralized in combat'
+            );
+          }
+          this.phase = finalOutcome;
+          if (!this.reportedMatchFinished && this.matchResult) {
+            this.reportedMatchFinished = true;
+            this.onMatchFinishedCallback?.({
+              result: this.matchResult,
+              localPlayerId: this.mpLocalPlayerId || 'player_1',
+              weaponKills: { ...this.weaponKillsThisMatch },
+              unlockedWeapons: Array.from(this.unlockedWeaponsSet),
+              weaponAttachments: {
+                pistol: [...this.weaponAttachments.pistol],
+                smg: [...this.weaponAttachments.smg],
+                carbine: [...this.weaponAttachments.carbine],
+                shotgun: [...this.weaponAttachments.shotgun],
+                dmr: [...this.weaponAttachments.dmr],
+              },
+              activeWeapon: this.activeWeapon,
+              defaultLoadout: [...this.weaponSlots],
+              preferredGrenade: this.activeGrenade,
+            });
+          }
+          this.hudThrottle = 0;
+          this.emitHud();
         }
       }
-    }
 
-    // Animate Compound Ambient Mechanisms (Radar dish + comms beacon + active objective ring pulse)
-    this.compound.radarRotor.rotation.y += delta * 0.65;
-    const beaconMat = this.compound.beaconLightMesh.material as THREE.MeshBasicMaterial;
-    beaconMat.color.setHex(Math.sin(this.elapsed * 3.8) > 0.2 ? 0xff3b30 : 0x451212);
-
-    const activeIdx = this.getActiveObjectiveIndex();
-    if (activeIdx >= 0) {
-      const activeObj = this.compound.objectives[activeIdx];
-      const marker = this.compound.root.getObjectByName(`marker_${activeObj.id}`) as THREE.Mesh | undefined;
-      if (marker && marker.visible) {
-        const pulse = 0.94 + Math.sin(this.elapsed * 4.5) * 0.08;
-        marker.scale.setScalar(pulse);
-        (marker.material as THREE.MeshBasicMaterial).opacity = 0.52 + Math.sin(this.elapsed * 4.5) * 0.22;
+      // Fade +SCORE popups and auto-expire kill feed entries cleanly (4.5s)
+      for (let i = this.scorePopups.length - 1; i >= 0; i--) {
+        this.scorePopups[i].alpha -= delta * 0.52;
+        if (this.scorePopups[i].alpha <= 0.02) {
+          this.scorePopups.splice(i, 1);
+        }
       }
-    }
+      if (this.killFeed.length > 0) {
+        const nowMs = performance.now();
+        for (let i = this.killFeed.length - 1; i >= 0; i--) {
+          if (nowMs - this.killFeed[i].createdAt > 4500) {
+            this.killFeed.splice(i, 1);
+          }
+        }
+      }
+    });
 
-    // Cooldowns & FX fade
+    this.runSubsystem('ambient', () => {
+      // Animate Compound Ambient Mechanisms (Radar dish + comms beacon + active objective ring pulse)
+      this.compound.radarRotor.rotation.y += delta * 0.65;
+      const beaconMat = this.compound.beaconLightMesh.material as THREE.MeshBasicMaterial;
+      beaconMat.color.setHex(Math.sin(this.elapsed * 3.8) > 0.2 ? 0xff3b30 : 0x451212);
+
+      const activeIdx = this.getActiveObjectiveIndex();
+      if (activeIdx >= 0) {
+        const activeObj = this.compound.objectives[activeIdx];
+        const marker = this.compound.root.getObjectByName(`marker_${activeObj.id}`) as THREE.Mesh | undefined;
+        if (marker && marker.visible) {
+          const pulse = 0.94 + Math.sin(this.elapsed * 4.5) * 0.08;
+          marker.scale.setScalar(pulse);
+          (marker.material as THREE.MeshBasicMaterial).opacity = 0.52 + Math.sin(this.elapsed * 4.5) * 0.22;
+        }
+      }
+    });
+
+    this.runSubsystem('fx_timers', () => {
+      // Cooldowns & FX fade
     this.fireTimer = Math.max(0, this.fireTimer - delta);
     this.holsterCooldown = Math.max(0, this.holsterCooldown - delta);
     this.holsterBlend = THREE.MathUtils.damp(this.holsterBlend, this.holstered ? 1 : 0, 15, delta);
@@ -6762,15 +6911,21 @@ export class TacticalEngine {
       this.switching = false;
       this.switchTimer = 0;
     }
-    if (!Number.isFinite(this.healTimer)) {
-      this.healing = false;
-      this.healTimer = 0;
-    }
+      if (!Number.isFinite(this.healTimer)) {
+        this.healing = false;
+        this.healTimer = 0;
+      }
+    });
 
     let speedRatio = 0;
+    let hasMoveVec = false;
+    let moveVecX = 0;
+    let moveVecZ = 0;
+    let adsJustChanged = false;
 
     if (this.phase === 'playing' && !this.mpLocalDead && !this.resultTransitionOutcome) {
-      // Weapon switch timer
+      this.runSubsystem('playing_movement', () => {
+        // Weapon switch timer
       if (this.switching) {
         this.switchTimer += delta;
         if (this.switchTimer >= this.switchDuration) {
@@ -6826,7 +6981,7 @@ export class TacticalEngine {
         this.setHolstered(false);
       }
       this.aiming = aimRequested && !this.holstered && this.holsterBlend < 0.45;
-      const adsJustChanged = this.aiming !== this.prevAiming;
+      adsJustChanged = this.aiming !== this.prevAiming;
       this.prevAiming = this.aiming;
       this.adsBlend = THREE.MathUtils.damp(this.adsBlend, this.aiming ? 1 : 0, 12, delta);
       this.crouchBlend = THREE.MathUtils.damp(
@@ -6861,10 +7016,6 @@ export class TacticalEngine {
       } else {
         this.thermalBattery = Math.min(100, this.thermalBattery + delta * 4.5);
       }
-
-      let hasMoveVec = false;
-      let moveVecX = 0;
-      let moveVecZ = 0;
 
       if (this.onZipline) {
         // Smooth cable traversal between towers/rooftops with realistic slight sag & safe platform landing
@@ -7282,7 +7433,10 @@ export class TacticalEngine {
         this.detectNearbyZipline();
         this.detectNearbyDoor();
       }
+      this.ensureFinitePlayerState();
+      });
 
+      this.runSubsystem('playing_camera_rig', () => {
       // Sync Third-Person Camera immediately with finalized playerPos (eliminates 1-frame camera/reticle/muzzle lag)
       const activeEff = this.getEffectiveStats(this.activeWeapon);
       const targetFov = this.aiming ? activeEff.adsFov : this.onZipline ? 61 : this.sprinting ? 63 : 56;
@@ -7329,35 +7483,39 @@ export class TacticalEngine {
       // Center-screen aim target raycast using THIS frame's exact camera (immediate on ADS transitions)
       const isAimOrFire = this.aiming || this.mouseDownLeft || this.mobileInput.firing;
       if (!this.hasSmoothAim || adsJustChanged || isAimOrFire || this.frameCounter % 3 === 0) {
-        this.raycaster.setFromCamera(_vec2Zero, this.camera);
-        this.raycaster.far = 180;
-        const baseObs =
-          this.isTreelessZone(this.playerPos.x, this.playerPos.z) &&
-          this.compoundObstacleTargets.length > 0
-            ? this.compoundObstacleTargets
-            : this.worldObstacleTargets;
-        let aimTargetPointSet = false;
-        if (isAimOrFire && this.crosshairCandidateMeshes.length > 0) {
-          const eHits = this.raycaster.intersectObjects(this.crosshairCandidateMeshes, false);
-          if (eHits.length > 0 && eHits[0].distance > 2.2) {
-            this.lastAimTarget.copy(eHits[0].point);
-            this.raycaster.far = eHits[0].distance;
-            const wHits = this.raycaster.intersectObjects(baseObs, false);
-            if (wHits.length > 0 && wHits[0].distance > 2.2) {
-              this.lastAimTarget.copy(wHits[0].point);
+        try {
+          this.raycaster.setFromCamera(_vec2Zero, this.camera);
+          this.raycaster.far = 180;
+          const baseObs =
+            this.isTreelessZone(this.playerPos.x, this.playerPos.z) &&
+            this.compoundObstacleTargets.length > 0
+              ? this.compoundObstacleTargets
+              : this.worldObstacleTargets;
+          let aimTargetPointSet = false;
+          if (isAimOrFire && this.crosshairCandidateMeshes.length > 0) {
+            const eHits = this.raycaster.intersectObjects(this.crosshairCandidateMeshes, false);
+            if (eHits.length > 0 && eHits[0].distance > 2.2) {
+              this.lastAimTarget.copy(eHits[0].point);
+              this.raycaster.far = eHits[0].distance;
+              const wHits = this.raycaster.intersectObjects(baseObs, false);
+              if (wHits.length > 0 && wHits[0].distance > 2.2) {
+                this.lastAimTarget.copy(wHits[0].point);
+              }
+              aimTargetPointSet = true;
             }
-            aimTargetPointSet = true;
           }
-        }
-        if (!aimTargetPointSet) {
-          const aimHits = this.raycaster.intersectObjects(baseObs, false);
-          if (aimHits.length > 0 && aimHits[0].distance > 2.2) {
-            this.lastAimTarget.copy(aimHits[0].point);
-          } else {
-            this.lastAimTarget
-              .copy(this.raycaster.ray.origin)
-              .addScaledVector(this.raycaster.ray.direction, 75);
+          if (!aimTargetPointSet) {
+            const aimHits = this.raycaster.intersectObjects(baseObs, false);
+            if (aimHits.length > 0 && aimHits[0].distance > 2.2) {
+              this.lastAimTarget.copy(aimHits[0].point);
+            } else {
+              this.lastAimTarget
+                .copy(this.raycaster.ray.origin)
+                .addScaledVector(this.raycaster.ray.direction, 75);
+            }
           }
+        } catch {
+          this.lastAimTarget.copy(_camTarget);
         }
         if (!this.hasSmoothAim || adsJustChanged) {
           this.smoothAimPoint.copy(this.lastAimTarget);
@@ -7475,7 +7633,9 @@ export class TacticalEngine {
       if (!this.vaulting && !this.onZipline && (this.mouseDownLeft || this.mobileInput.firing)) {
         this.tryFire(false);
       }
+      });
 
+      this.runSubsystem('playing_world_interact', () => {
       // World Pickups: animate, auto-collect ammo/supplies when enabled, keep Health Room PLUS (+) strictly interactive
       updateWorldPickups(this.worldPickups, this.elapsed, this.playerPos);
       let closestWeaponPickup: WorldPickup | null = null;
@@ -7636,7 +7796,9 @@ export class TacticalEngine {
           }
         }
       }
+      });
     } else if (this.phase === 'lobby') {
+      this.runSubsystem('lobby_idle_pose', () => {
       speedRatio = 0;
       this.turnRate = 0;
       this.aimYawOffset = 0;
@@ -7675,7 +7837,9 @@ export class TacticalEngine {
           deathProgress: 0,
         });
       }
+      });
     } else {
+      this.runSubsystem('lobby_idle_pose', () => {
       // Briefing / Countdown / Victory / Defeat / Transition / Downed Spectate idle & death collapse
       speedRatio = 0;
       this.turnRate = 0;
@@ -7691,10 +7855,12 @@ export class TacticalEngine {
         this.cameraYaw = THREE.MathUtils.damp(this.cameraYaw, this.targetCameraYaw, 18, delta);
         this.cameraPitch = THREE.MathUtils.damp(this.cameraPitch, this.targetCameraPitch, 18, delta);
       }
+      });
     }
 
     // Update Remote Teammate Interpolations & Animations (Multiplayer)
     if (this.isMultiplayer && (this.phase === 'playing' || this.phase === 'countdown')) {
+      this.runSubsystem('multiplayer_remote', () => {
       const nowPerf = performance.now();
       for (const rp of this.remotePlayers.values()) {
         if (rp.muzzleFlashTimer > 0) {
@@ -7955,16 +8121,20 @@ export class TacticalEngine {
           });
         }
       }
+      });
     }
 
     // Update FLIR cooling shaders & distance-capped X-Ray silhouettes
-    this.thermal.update(delta, this.enemies, this.playerPos);
+    this.runSubsystem('thermal_update', () => {
+      this.thermal.update(delta, this.enemies, this.playerPos);
+    });
 
     // Update Player Soldier Rig when not already updated in live playing block above
     if (
       this.phase !== 'lobby' &&
       !(this.phase === 'playing' && !this.mpLocalDead && !this.resultTransitionOutcome)
     ) {
+      this.runSubsystem('fallback_player_rig', () => {
       this.playerRig.root.visible = true;
       this.playerRig.root.position.copy(this.playerPos);
       this.playerRig.root.rotation.y = this.playerYaw;
@@ -8013,6 +8183,7 @@ export class TacticalEngine {
         deathProgress: isPlayerDead ? this.playerDeathProgress : 0,
         culled: false,
       });
+      });
     }
 
     // Step Grenades, Trajectory Preview & Smoke/Blast Zones
@@ -8020,6 +8191,7 @@ export class TacticalEngine {
       this.worldObstacleTargets.length > 0 ? this.worldObstacleTargets : this.compound.raycastTargets;
     const playerEyeHeight = this.prone ? 0.36 : this.crouching ? 0.96 : 1.52;
 
+    this.runSubsystem('grenades', () => {
     if (
       this.phase === 'playing' &&
       !this.resultTransitionOutcome &&
@@ -8089,9 +8261,24 @@ export class TacticalEngine {
       this.grenades.isPointInSmoke(
         _vecA.set(this.playerPos.x, this.playerPos.y + playerEyeHeight, this.playerPos.z)
       );
+    });
 
     // Update Enemy Tactical AI (Single-player or Host-authoritative in Multiplayer; clients interpolate synced batches)
     const aiT0 = performance.now();
+    let aiRes: {
+      fireEvents: ReturnType<typeof updateEnemiesAI>['fireEvents'];
+      alertLevel: 'CLEAR' | 'SUSPICIOUS' | 'ESCALATED' | 'HOSTILE';
+      alertTriggered: 'combat' | 'escalated' | 'suspicious' | null;
+      snapshots: HudSnapshot['enemies'];
+    } = {
+      fireEvents: [],
+      alertLevel: this.alertLevel,
+      alertTriggered: null,
+      snapshots: [],
+    };
+
+    const combatActive = this.phase === 'playing' && !this.resultTransitionOutcome;
+    this.runSubsystem('enemy_ai', () => {
     this.alertCueCooldown = Math.max(0, this.alertCueCooldown - delta);
     const playerThreatLevel = Math.min(
       1,
@@ -8102,15 +8289,6 @@ export class TacticalEngine {
         speedRatio * 0.14
     );
     this.grenades.getActiveDangerZones(this.grenadeDangerZones);
-
-    let aiRes: {
-      fireEvents: ReturnType<typeof updateEnemiesAI>['fireEvents'];
-      alertLevel: 'CLEAR' | 'SUSPICIOUS' | 'ESCALATED' | 'HOSTILE';
-      alertTriggered: 'combat' | 'escalated' | 'suspicious' | null;
-      snapshots: HudSnapshot['enemies'];
-    };
-
-    const combatActive = this.phase === 'playing' && !this.resultTransitionOutcome;
     this.camera.getWorldPosition(this.aiCamPos);
     this.camera.getWorldDirection(this.aiCamFwd);
 
@@ -8626,8 +8804,10 @@ export class TacticalEngine {
         }
       }
     }
+    });
 
     // Stabilized Over-the-Shoulder Camera Orbit & FOV Damping (or Lobby / Spectate Camera)
+    this.runSubsystem('nonplaying_camera', () => {
     if (this.phase === 'lobby') {
       const lobbyAspect = Math.max(0.85, this.camera.aspect || 1.77);
       const camZ = lobbyAspect < 1.35 ? 80.6 : 79.1;
@@ -8685,8 +8865,10 @@ export class TacticalEngine {
       this.camera.lookAt(_camTarget);
       this.camera.updateMatrixWorld(true);
     }
+    });
 
-    // Frame-accurate enemy crosshair detection (60Hz when aiming/firing, 30Hz staggered when calm)
+    // Frame-accurate enemy crosshair detection & shadow frustum anchor
+    this.runSubsystem('crosshair_shadows', () => {
     if (
       this.aiming ||
       this.mouseDownLeft ||
@@ -8720,15 +8902,20 @@ export class TacticalEngine {
     ) {
       this.renderer.shadowMap.needsUpdate = true;
     }
+    });
 
     // Emit immediately when enemy crosshair state flips; otherwise throttle HUD sync (~13Hz active, ~6Hz menus)
-    this.hudThrottle += delta;
-    const hudInterval = this.phase === 'playing' ? 0.075 : 0.16;
-    if (this.targetOnEnemy !== this.prevTargetOnEnemy || this.hudThrottle >= hudInterval) {
-      this.prevTargetOnEnemy = this.targetOnEnemy;
-      this.hudThrottle = 0;
-      this.emitHud(aiRes.snapshots);
-    }
+    this.runSubsystem('hud_emit', () => {
+      this.hudThrottle += delta;
+      const hudInterval = this.phase === 'playing' ? 0.075 : 0.16;
+      if (this.targetOnEnemy !== this.prevTargetOnEnemy || this.hudThrottle >= hudInterval) {
+        this.prevTargetOnEnemy = this.targetOnEnemy;
+        this.hudThrottle = 0;
+        this.emitHud(aiRes.snapshots);
+      }
+    });
+
+    this.ensureFinitePlayerState();
   }
 
   private findNearestCover(): string | null {

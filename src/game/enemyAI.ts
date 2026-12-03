@@ -4690,18 +4690,28 @@ export function updateEnemiesAI(
   alertTriggered: 'combat' | 'escalated' | 'suspicious' | null;
   snapshots: EnemySnapshot[];
 } {
-  _singlePlayerTarget.position.copy(playerPos);
+  const safeDelta = Number.isFinite(delta) ? Math.min(0.1, Math.max(0.0001, delta)) : 0.016;
+  const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
+  if (
+    Number.isFinite(playerPos.x) &&
+    Number.isFinite(playerPos.y) &&
+    Number.isFinite(playerPos.z)
+  ) {
+    _singlePlayerTarget.position.copy(playerPos);
+  }
   _singlePlayerTarget.alive = isPlaying;
   _singlePlayerTarget.crouching = playerCrouching;
   _singlePlayerTarget.prone = playerProne;
   _singlePlayerTarget.inCover = playerInCover;
-  _singlePlayerTarget.speedRatio = playerSpeedRatio;
-  _singlePlayerTarget.recentDamageDealt = playerRecentDamageDealt;
-  _singlePlayerTarget.threatLevel = playerThreatLevel;
+  _singlePlayerTarget.speedRatio = Number.isFinite(playerSpeedRatio) ? playerSpeedRatio : 0;
+  _singlePlayerTarget.recentDamageDealt = Number.isFinite(playerRecentDamageDealt)
+    ? playerRecentDamageDealt
+    : 0;
+  _singlePlayerTarget.threatLevel = Number.isFinite(playerThreatLevel) ? playerThreatLevel : 0.5;
 
   const res = stepEnemiesAI(units, {
-    delta,
-    elapsed,
+    delta: safeDelta,
+    elapsed: safeElapsed,
     players: _singlePlayerArray,
     difficulty,
     raycaster,
@@ -4720,26 +4730,32 @@ export function updateEnemiesAI(
   });
 
   // Update minimap detection using player's exact view yaw (staggered cached LOS)
-  const playerEyeY = playerPos.y + playerEyeHeight;
+  const safeViewYaw = Number.isFinite(playerViewYaw) ? playerViewYaw : 0;
+  const playerEyeY = _singlePlayerTarget.position.y + (Number.isFinite(playerEyeHeight) ? playerEyeHeight : 1.52);
   _minimapRayBudgetState.remaining = 6;
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
-    const det = isPlaying
-      ? computeEnemyMinimapDetectedCached(
-          u,
-          i,
-          elapsed,
-          playerPos,
-          playerEyeY,
-          playerViewYaw,
-          raycaster,
-          obstacles,
-          MINIMAP_DETECTION_RADIUS,
-          smokeVisionBlocked,
-          colliders,
-          groundHeightAt
-        )
-      : false;
+    let det = false;
+    try {
+      det = isPlaying
+        ? computeEnemyMinimapDetectedCached(
+            u,
+            i,
+            safeElapsed,
+            _singlePlayerTarget.position,
+            playerEyeY,
+            safeViewYaw,
+            raycaster,
+            obstacles,
+            MINIMAP_DETECTION_RADIUS,
+            smokeVisionBlocked,
+            colliders,
+            groundHeightAt
+          )
+        : false;
+    } catch {
+      det = false;
+    }
     u.minimapDetected = det;
     if (res.snapshots[i]) {
       res.snapshots[i].detected = det;
